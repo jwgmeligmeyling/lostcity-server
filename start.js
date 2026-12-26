@@ -16,6 +16,13 @@ const repos = {
     javaclient: 'Client-Java'
 };
 
+// the version with computer players lives in forks
+const botRepos = {
+    engine: 'https://github.com/jwgmeligmeyling/lostcity-engine',
+    content: 'https://github.com/jwgmeligmeyling/lostcity-content',
+    webclient: 'https://github.com/jwgmeligmeyling/lostcity-client'
+};
+
 const revInfo = {
     '225': {
         description: 'May 18, 2004'
@@ -33,7 +40,8 @@ const revInfo = {
         description: 'November 24, 2004'
     },
     '289': {
-        description: 'January 17, 2005',
+        description: 'January 17, 2005, with computer players',
+        repos: botRepos,
         recommended: true
     },
     '291': {
@@ -59,8 +67,16 @@ process.env.npm_config_update_notifier = 'false';
 let rev;
 let carryFrom;
 
-const playerFiles = ['data/players', 'db.sqlite', 'db.sqlite-journal', 'db.sqlite-wal', 'db.sqlite-shm', 'data/config/world.json'];
+const playerFiles = ['data/players', 'data/bots', 'db.sqlite', 'db.sqlite-journal', 'db.sqlite-wal', 'db.sqlite-shm', 'data/config/world.json'];
 const databaseFiles = ['db.sqlite', 'db.sqlite-journal', 'db.sqlite-wal', 'db.sqlite-shm'];
+
+function repoUrl(dir) {
+    return revInfo[rev]?.repos?.[dir] ?? `${repoOrg}/${repos[dir]}`;
+}
+
+function repoBranch(dir) {
+    return dir === 'javaclient' ? (revInfo[rev]?.clientBranch ?? rev) : rev;
+}
 
 function heading(text) {
     console.log(`\n\x1b[1m\x1b[33m${text}\x1b[0m`);
@@ -108,10 +124,8 @@ async function download(dir) {
         return;
     }
 
-    const branch = dir === 'javaclient' ? (revInfo[rev]?.clientBranch ?? rev) : rev;
-
     heading(`Downloading ${repos[dir]}`);
-    const code = await run('git', ['clone', `${repoOrg}/${repos[dir]}`, '--single-branch', '-b', branch, dir]);
+    const code = await run('git', ['clone', repoUrl(dir), '--single-branch', '-b', repoBranch(dir), dir]);
     if (code !== 0) {
         throw new Error(`${repos[dir]} could not be downloaded. Check your internet connection and try again.`);
     }
@@ -271,8 +285,9 @@ function hasSaves(engineDir) {
 
 function timestamp() {
     const now = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
+    const pad = (n, length = 2) => String(n).padStart(length, '0');
+    // to the millisecond, because an update may follow right after a version change and both make a backup
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}-${pad(now.getMilliseconds(), 3)}`;
 }
 
 function backup(engineDir, version, stamp) {
@@ -334,8 +349,9 @@ function carryOver(fromDir, toDir) {
     const world = path.join(fromDir, 'data/config/world.json');
     const targetWorld = path.join(toDir, 'data/config/world.json');
     if (fs.existsSync(world)) {
-        const config = JSON.parse(fs.readFileSync(world, 'utf8'));
         const target = fs.existsSync(targetWorld) ? JSON.parse(fs.readFileSync(targetWorld, 'utf8')) : {};
+        // a version drops the settings it does not know, such as those of the computer players, so keep what was here
+        const config = { ...target, ...JSON.parse(fs.readFileSync(world, 'utf8')) };
 
         if (target.engine?.revision !== undefined) {
             config.engine = { ...config.engine, revision: target.engine.revision };
@@ -360,6 +376,38 @@ function git(args, cwd) {
     return spawnSync('git', args, { cwd, encoding: 'utf8' }).stdout.trim();
 }
 
+async function gitOrFail(args, cwd) {
+    if ((await run('git', args, { cwd })) !== 0) {
+        throw new Error('See the messages above for the reason. If you changed files there, commit or undo your changes first.');
+    }
+}
+
+// whether a folder was downloaded before this version moved to a fork
+function hasMoved(dir) {
+    const original = `${repoOrg}/${repos[dir]}`;
+    if (repoUrl(dir) === original || !fs.existsSync(`${dir}/.git`)) {
+        return false;
+    }
+
+    // "git remote get-url" would apply the user's insteadOf rules to it
+    return git(['config', '--get', 'remote.origin.url'], dir).replace(/(\.git)?\/?$/, '') === original;
+}
+
+// a pull is not enough: the folder may have newer commits from the original repository than the fork has
+async function moveToFork(dir) {
+    const url = repoUrl(dir);
+
+    if (git(['rev-list', '--count', `origin/${repoBranch(dir)}..HEAD`], dir) !== '0') {
+        throw new Error(`It has commits of your own, and this version moved to another repository. Merge that yourself: run "git remote set-url origin ${url}" and then "git pull --no-rebase" in that folder.`);
+    }
+
+    await gitOrFail(['fetch', url, repoBranch(dir)], dir);
+    // unlike a pull, a reset takes files that were only touched for changed ones
+    git(['update-index', '-q', '--refresh'], dir);
+    await gitOrFail(['reset', '--keep', 'FETCH_HEAD'], dir);
+    git(['remote', 'set-url', 'origin', url], dir);
+}
+
 async function update() {
     await requireWorldStopped('update');
     backup('engine', rev, timestamp());
@@ -378,13 +426,19 @@ async function update() {
             git(['checkout', '--', 'package-lock.json'], dir);
         }
 
-        if ((await run('git', ['pull', '--ff-only'], { cwd: dir })) !== 0) {
-            failed.push(dir);
+        try {
+            if (hasMoved(dir)) {
+                await moveToFork(dir);
+            }
+
+            await gitOrFail(['pull', '--ff-only'], dir);
+        } catch (err) {
+            failed.push(`- ${dir}: ${err.message}`);
         }
     }
 
     if (failed.length > 0) {
-        throw new Error(`Could not update: ${failed.join(', ')}. If you changed files there, commit or undo your changes first. Nothing was overwritten.`);
+        throw new Error(`Not everything could be updated. Nothing was overwritten.\n${failed.join('\n')}`);
     }
 
     console.log('\nEverything is up to date.');
@@ -535,6 +589,7 @@ async function main() {
         saveVersion(await chooseVersion());
     }
 
+    let offerMove = true;
     let offerSetup = true;
 
     while (true) {
@@ -545,6 +600,18 @@ async function main() {
             if (carryFrom) {
                 carryOver(path.join('versions', carryFrom, 'engine'), 'engine');
                 saveVersion(rev);
+            }
+
+            if (offerMove && Object.keys(repos).some(hasMoved)) {
+                offerMove = false;
+                const proceed = await confirm({
+                    message: `Version ${rev} now has computer players, and you downloaded it before that. Update it? Your characters and settings are backed up first.`,
+                    default: true
+                });
+
+                if (proceed) {
+                    await update();
+                }
             }
 
             if (offerSetup && !isConfigured()) {
@@ -567,6 +634,7 @@ async function main() {
         try {
             const previous = rev;
             await mainMenu();
+            offerMove ||= rev !== previous;
             offerSetup ||= rev !== previous;
         } catch (err) {
             if (err instanceof ExitPromptError) {
