@@ -21,9 +21,28 @@ Github won't include submodules in web downloads, and we have a lot of users who
 
 Keep the terminal window open while you play. Press `ctrl + c` in it to stop the world and go back to the menu.
 
+## Computer players
+
+The world of January 17, 2005 (version 289) is not empty: it is full of computer players that skill, fight, trade, chat and team up with you. A language model is their mind, so you can simply talk to them. Any provider will do, as long as the model supports tool calling. Without one they still play, but they do not talk.
+
+To run a model on your own computer, for free:
+
+1. Install [Ollama](https://ollama.com/download).
+2. Download a model that supports tools. This one is small enough for most computers, a bigger one is a better talker:
+    ```sh
+    ollama pull qwen3:4b-instruct
+    ```
+3. On the setup page, under **Computer players**, choose **Ollama**, type the name of the model and press **Test the model**.
+
+To use an online service instead, choose it on the same page and enter a model and an API key. What is said near computer players is then sent to that service, and it may cost money. There are limits for that under **Advanced settings**.
+
+[Read more about how they work, and what you can ask them.](https://github.com/jwgmeligmeyling/lostcity-engine/tree/289/src/bots)
+
 ## Coming back
 
 Run the start script again and choose **Play**. The same menu can also change your settings, download updates and switch versions.
+
+If you downloaded version 289 before it had computer players, the script asks whether to update it. Until you do, or choose **Update** in the menu, your world stays as empty as it was.
 
 Before an update or a version change, your characters and settings are backed up to the `backups` folder.  
 Changing version copies them to the new version, and each version's own copy stays in the `versions` folder.
@@ -48,6 +67,8 @@ docker run -it -v lostcity:/opt/server -p 8888:8888 -p 127.0.0.1:8898:8898 -p 43
 ```
 
 Open http://localhost:8898/setup when the terminal says to continue setup.
+
+Ollama on the same computer is at `http://host.docker.internal:11434/v1` from there. Choose **Something else that is compatible with OpenAI** to enter that address. On Linux, also add `--add-host=host.docker.internal:host-gateway` to the `docker run` command and let Ollama listen on all addresses with `OLLAMA_HOST=0.0.0.0`.
 
 > [!TIP]
 > If you're using VS Code (recommended), [we have an extension to install on the marketplace.](https://marketplace.visualstudio.com/items?itemName=2004scape.runescriptlanguage)
